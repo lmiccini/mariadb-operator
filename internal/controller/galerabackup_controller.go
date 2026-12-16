@@ -35,6 +35,7 @@ import (
 	"github.com/openstack-k8s-operators/lib-common/modules/common"
 	condition "github.com/openstack-k8s-operators/lib-common/modules/common/condition"
 	configmap "github.com/openstack-k8s-operators/lib-common/modules/common/configmap"
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	env "github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	helper "github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	common_rbac "github.com/openstack-k8s-operators/lib-common/modules/common/rbac"
@@ -298,7 +299,7 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	pvc.Name = backupPVC.Name
 	pvc.Namespace = backupPVC.Namespace
-	op, err := controllerutil.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
+	op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
 		// Only set PVC spec on creation. Some fields (StorageClassName,
 		// AccessModes) are immutable after creation and others (like storage
 		// size increase) should be performed manually by the user.
@@ -321,7 +322,7 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		pvc = &corev1.PersistentVolumeClaim{}
 		pvc.Name = transferPVC.Name
 		pvc.Namespace = transferPVC.Namespace
-		op, err := controllerutil.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
+		op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
 			// Only set PVC spec on creation. Some fields (StorageClassName,
 			// AccessModes) are immutable after creation and others (like storage
 			// size increase) should be performed manually by the user.
@@ -367,7 +368,7 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	err = r.Get(ctx, req.NamespacedName, backupCronJob)
 	if err != nil && k8s_errors.IsNotFound(err) {
-		op, err := controllerutil.CreateOrPatch(ctx, helper.GetClient(), backupCronJob, func() error {
+		op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), backupCronJob, func() error {
 			backupCronJob.Spec = preparedBackupCronJob.Spec
 			err := controllerutil.SetControllerReference(helper.GetBeforeObject(), backupCronJob, helper.GetScheme())
 			if err != nil {
