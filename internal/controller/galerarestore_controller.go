@@ -80,7 +80,7 @@ type GaleraRestoreReconciler struct {
 
 // Reconcile handles the reconciliation logic for GaleraRestore resources
 func (r *GaleraRestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, _err error) {
-	log := GetLog(ctx, "galerabackup")
+	log := GetLog(ctx, "GaleraRestore")
 
 	// Fetch the GaleraRestore instance
 	instance := &mariadbv1.GaleraRestore{}
