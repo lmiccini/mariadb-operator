@@ -82,7 +82,7 @@ type GaleraBackupReconciler struct {
 
 // Reconcile handles the reconciliation logic for GaleraBackup resources
 func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, _err error) {
-	log := GetLog(ctx, "galerabackup")
+	log := GetLog(ctx, "GaleraBackup")
 
 	// Fetch the GaleraBackup instance
 	instance := &mariadbv1.GaleraBackup{}
@@ -316,7 +316,9 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		helper.GetLogger().Error(err, "CreateOrPatch failed", "pvc", pvc)
 		return ctrl.Result{}, err
 	}
-	helper.GetLogger().Info(fmt.Sprintf("Backup PVC %s - %s", pvc.Name, op))
+	if op != controllerutil.OperationResultNone {
+		helper.GetLogger().Info(fmt.Sprintf("Backup PVC %s - %s", pvc.Name, op))
+	}
 
 	if instance.Spec.TransferStorage != nil {
 		pvc = &corev1.PersistentVolumeClaim{}
@@ -341,7 +343,9 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			helper.GetLogger().Error(err, "CreateOrPatch failed", "pvc", pvc)
 			return ctrl.Result{}, err
 		}
-		helper.GetLogger().Info(fmt.Sprintf("Backup transfer PVC %s - %s", pvc.Name, op))
+		if op != controllerutil.OperationResultNone {
+			helper.GetLogger().Info(fmt.Sprintf("Backup transfer PVC %s - %s", pvc.Name, op))
+		}
 	}
 
 	instance.Status.Conditions.MarkTrue(
@@ -362,34 +366,34 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		helper.GetLogger().Info(fmt.Sprintf("Deleted old-format CronJob %s", oldName))
 	}
 
+	// Create or update the backup CronJob. Do not skip the CreateOrPatch when
+	// the CronJob already exists, otherwise spec changes (e.g. a schedule
+	// change) would never be applied to it.
 	preparedBackupCronJob := backup.BackupCronJob(instance, galera, hashOfHashes)
 	backupCronJob := &batchv1.CronJob{}
 	backupCronJob.ObjectMeta = preparedBackupCronJob.ObjectMeta
 
-	err = r.Get(ctx, req.NamespacedName, backupCronJob)
-	if err != nil && k8s_errors.IsNotFound(err) {
-		op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), backupCronJob, func() error {
-			backupCronJob.Spec = preparedBackupCronJob.Spec
-			err := controllerutil.SetControllerReference(helper.GetBeforeObject(), backupCronJob, helper.GetScheme())
-			if err != nil {
-				return err
-			}
-			return nil
-		})
+	op, err = ensure.CreateOrPatch(ctx, helper.GetClient(), backupCronJob, func() error {
+		backupCronJob.Spec = preparedBackupCronJob.Spec
+		err := controllerutil.SetControllerReference(helper.GetBeforeObject(), backupCronJob, helper.GetScheme())
 		if err != nil {
-			helper.GetLogger().Error(err, "CreateOrPatch failed", "pod", backupCronJob.Name)
-			instance.Status.Conditions.MarkFalse(
-				mariadbv1.CronjobReadyCondition,
-				condition.ErrorReason,
-				condition.SeverityWarning,
-				mariadbv1.CronjobReadyErrorMessage,
-				err,
-			)
-			return ctrl.Result{}, err
+			return err
 		}
-		if op != controllerutil.OperationResultNone {
-			helper.GetLogger().Info(fmt.Sprintf("Backup Cronjob %s - %s", backupCronJob.Name, op))
-		}
+		return nil
+	})
+	if err != nil {
+		helper.GetLogger().Error(err, "CreateOrPatch failed", "pod", backupCronJob.Name)
+		instance.Status.Conditions.MarkFalse(
+			mariadbv1.CronjobReadyCondition,
+			condition.ErrorReason,
+			condition.SeverityWarning,
+			mariadbv1.CronjobReadyErrorMessage,
+			err,
+		)
+		return ctrl.Result{}, err
+	}
+	if op != controllerutil.OperationResultNone {
+		helper.GetLogger().Info(fmt.Sprintf("Backup Cronjob %s - %s", backupCronJob.Name, op))
 	}
 
 	instance.Status.Conditions.MarkTrue(
@@ -414,7 +418,7 @@ func (r *GaleraBackupReconciler) generateConfigMaps(
 	instance *mariadbv1.GaleraBackup,
 	envVars *map[string]env.Setter,
 ) error {
-	log := GetLog(ctx, "galera")
+	log := GetLog(ctx, "Galera")
 	cfgScripts := fmt.Sprintf("%s-backup-scripts", instance.Name)
 	cfgConfig := fmt.Sprintf("%s-backup-config", instance.Name)
 	cms := []util.Template{

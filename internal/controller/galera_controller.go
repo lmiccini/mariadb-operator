@@ -66,6 +66,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -270,7 +271,7 @@ func (r *GaleraReconciler) reconstructBootstrapState(ctx context.Context, instan
 		return
 	}
 
-	log := GetLog(ctx, "galera")
+	log := GetLog(ctx, "Galera")
 	for _, pod := range pods {
 		if pod.Status.Phase != corev1.PodRunning || podutils.IsPodReady(&pod) {
 			continue
@@ -524,7 +525,7 @@ func probeGaleraServerVersion(ctx context.Context, h *helper.Helper, config *res
 func clearPodAttributes(ctx context.Context, instance *mariadbv1.Galera, podName string) {
 	attributes := instance.Status.Attributes[podName]
 	delete(instance.Status.Attributes, podName)
-	log := GetLog(ctx, "galera")
+	log := GetLog(ctx, "Galera")
 	log.Info("Clear tracked attributes for pod", "pod", podName, "attributes", attributes)
 	// If the pod was deemed safeToBootstrap, this state has to be reassessed
 	if instance.Status.SafeToBootstrap == podName {
@@ -598,7 +599,7 @@ func clearOldPodsAttributesOnScaleDown(ctx context.Context, instance *mariadbv1.
 
 // Reconcile - Galera
 func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, _err error) {
-	log := GetLog(ctx, "galera")
+	log := GetLog(ctx, "Galera")
 
 	// Fetch the Galera instance
 	instance := &mariadbv1.Galera{}
@@ -1554,7 +1555,7 @@ func (r *GaleraReconciler) generateConfigMaps(
 	instance *mariadbv1.Galera,
 	envVars *map[string]env.Setter,
 ) error {
-	log := GetLog(ctx, "galera")
+	log := GetLog(ctx, "Galera")
 	templateParameters := map[string]any{
 		"logToDisk":          instance.Spec.LogToDisk,
 		"galeraInstanceName": instance.Name,
@@ -1654,10 +1655,11 @@ func (r *GaleraReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&topologyv1.Topology{},
 			handler.EnqueueRequestsFromMapFunc(r.findObjectsForSrc),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// Watch for changes in the MariaDBAccount used for database root user
 		Watches(
 			&mariadbv1.MariaDBAccount{},
 			handler.EnqueueRequestsFromMapFunc(r.findGaleraForMariaDBAccount),
-			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{}),
+			builder.WithPredicates(r.rootAccountChangedPredicate()),
 		).
 		Watches(
 			&corev1.PersistentVolumeClaim{},
@@ -1727,6 +1729,10 @@ func (r *GaleraReconciler) findObjectsForSrc(ctx context.Context, src client.Obj
 
 // findGaleraForMariaDBAccount - returns reconcile requests for Galera instances
 // that should reconcile when a MariaDBAccount changes
+// NOTE: https://github.com/kubernetes-sigs/controller-runtime/issues/490
+// This function is called twice by controller-runtime after watch predicates
+// have run (once for the old object, and once for the new object), so do not
+// log here and let the main reconcile loop log root credential changes.
 func (r *GaleraReconciler) findGaleraForMariaDBAccount(ctx context.Context, account client.Object) []reconcile.Request {
 	requests := []reconcile.Request{}
 
@@ -1755,13 +1761,28 @@ func (r *GaleraReconciler) findGaleraForMariaDBAccount(ctx context.Context, acco
 					Namespace: galera.Namespace,
 				},
 			})
-			log.FromContext(ctx).Info("MariaDBAccount changed, triggering Galera reconcile",
-				"account", mariadbAccount.Name,
-				"galera", galera.Name)
 		}
 	}
 
 	return requests
+}
+
+// rootAccountChangedPredicate only accepts account updates which change the
+// secret used by the Galera root account.
+func (r *GaleraReconciler) rootAccountChangedPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		// Filter "create" event triggered on operator restart, as this
+		// controller always asserts the root MariaDBAccount at startup.
+		CreateFunc: func(_ event.CreateEvent) bool { return false },
+
+		// The only update that this controller tracks is whether the
+		// root password used for this Galera CR has changed.
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldAccount := e.ObjectOld.(*mariadbv1.MariaDBAccount)
+			newAccount := e.ObjectNew.(*mariadbv1.MariaDBAccount)
+			return oldAccount.Status.CurrentSecret != newAccount.Status.CurrentSecret
+		},
+	}
 }
 
 // IsGaleraPVC returns true when the object is a PVC belonging to a Galera
