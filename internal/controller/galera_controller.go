@@ -36,6 +36,7 @@ import (
 	"github.com/openstack-k8s-operators/lib-common/modules/common"
 	condition "github.com/openstack-k8s-operators/lib-common/modules/common/condition"
 	configmap "github.com/openstack-k8s-operators/lib-common/modules/common/configmap"
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	env "github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	helper "github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/labels"
@@ -775,7 +776,7 @@ func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	// the name of the resource must match the name of the app selector
 	pkghl := mariadb.HeadlessService(instance)
 	headless := &corev1.Service{ObjectMeta: pkghl.ObjectMeta}
-	op, err := controllerutil.CreateOrPatch(ctx, r.Client, headless, func() error {
+	op, err := ensure.CreateOrPatch(ctx, r.Client, headless, func() error {
 		headless.Spec = pkghl.Spec
 		err := controllerutil.SetControllerReference(instance, headless, r.Client.Scheme())
 		if err != nil {
@@ -792,7 +793,7 @@ func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 
 	pkgsvc := mariadb.Service(instance)
 	service := &corev1.Service{ObjectMeta: pkgsvc.ObjectMeta}
-	op, err = controllerutil.CreateOrPatch(ctx, r.Client, service, func() error {
+	op, err = ensure.CreateOrPatch(ctx, r.Client, service, func() error {
 		// Add finalizer to the svc to prevent deletion. If the svc gets deleted
 		// and re-created it will receive a new ClusterIP and connection from
 		// service get stuck.

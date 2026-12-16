@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	condition "github.com/openstack-k8s-operators/lib-common/modules/common/condition"
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	helper "github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	common_rbac "github.com/openstack-k8s-operators/lib-common/modules/common/rbac"
 	mariadbv1 "github.com/openstack-k8s-operators/mariadb-operator/api/v1beta1"
@@ -244,7 +245,7 @@ func (r *GaleraRestoreReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	err = r.Get(ctx, types.NamespacedName{Name: preparedRestorePod.Name, Namespace: preparedRestorePod.Namespace}, restorePod)
 	if err != nil && k8s_errors.IsNotFound(err) {
 		restorePod.ObjectMeta = preparedRestorePod.ObjectMeta
-		op, err := controllerutil.CreateOrPatch(ctx, helper.GetClient(), restorePod, func() error {
+		op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), restorePod, func() error {
 			restorePod.Spec = preparedRestorePod.Spec
 			err := controllerutil.SetControllerReference(helper.GetBeforeObject(), restorePod, helper.GetScheme())
 			if err != nil {
