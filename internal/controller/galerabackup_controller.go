@@ -299,19 +299,30 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	pvc.Name = backupPVC.Name
 	pvc.Namespace = backupPVC.Namespace
-	op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
-		// Only set PVC spec on creation. Some fields (StorageClassName,
-		// AccessModes) are immutable after creation and others (like storage
-		// size increase) should be performed manually by the user.
-		if pvc.CreationTimestamp.IsZero() {
+	// Check for an existing PVC: the spec must only be set on creation
+	// (some fields are immutable after creation and others, like storage
+	// size increases, should be performed manually by the user). With
+	// Server-Side Apply, omitting the spec on updates would prune the
+	// fields applied at creation, while sending the desired spec would
+	// revert user changes - so on updates the apply keeps the live spec
+	// that this Get loads into pvc.
+	backupPVCExists := false
+	err = helper.GetClient().Get(ctx, types.NamespacedName{Name: backupPVC.Name, Namespace: backupPVC.Namespace}, pvc)
+	if err == nil {
+		backupPVCExists = true
+	} else if !k8s_errors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	op, err := ensure.CreateOrApply(ctx, helper.GetClient(), pvc, func() error {
+		if !backupPVCExists {
 			pvc.Spec = backupPVC.Spec
 		}
-		pvc.Labels = util.MergeStringMaps(pvc.Labels, backupPVC.Labels)
-		pvc.Annotations = util.MergeStringMaps(pvc.Annotations, backupPVC.Annotations)
+		pvc.Labels = backupPVC.Labels
+		pvc.Annotations = backupPVC.Annotations
 		// We explicitely do not own this PVC so that backups are not lost
 		// if the GaleraBackup CR is removed
 		return nil
-	})
+	}, ensure.Options{FieldManager: mariadb.FieldManager})
 	if err != nil {
 		helper.GetLogger().Error(err, "CreateOrPatch failed", "pvc", pvc)
 		return ctrl.Result{}, err
@@ -324,21 +335,28 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		pvc = &corev1.PersistentVolumeClaim{}
 		pvc.Name = transferPVC.Name
 		pvc.Namespace = transferPVC.Namespace
-		op, err := ensure.CreateOrPatch(ctx, helper.GetClient(), pvc, func() error {
-			// Only set PVC spec on creation. Some fields (StorageClassName,
-			// AccessModes) are immutable after creation and others (like storage
-			// size increase) should be performed manually by the user.
-			if pvc.CreationTimestamp.IsZero() {
+		// See the comment on the backup PVC above: the spec is only set
+		// on creation; on updates the apply keeps the live spec that the
+		// Get above loaded into pvc.
+		transferPVCExists := false
+		err := helper.GetClient().Get(ctx, types.NamespacedName{Name: transferPVC.Name, Namespace: transferPVC.Namespace}, pvc)
+		if err == nil {
+			transferPVCExists = true
+		} else if !k8s_errors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		op, err := ensure.CreateOrApply(ctx, helper.GetClient(), pvc, func() error {
+			if !transferPVCExists {
 				pvc.Spec = transferPVC.Spec
 			}
-			pvc.Labels = util.MergeStringMaps(pvc.Labels, transferPVC.Labels)
-			pvc.Annotations = util.MergeStringMaps(pvc.Annotations, transferPVC.Annotations)
+			pvc.Labels = transferPVC.Labels
+			pvc.Annotations = transferPVC.Annotations
 			err := controllerutil.SetControllerReference(helper.GetBeforeObject(), pvc, helper.GetScheme())
 			if err != nil {
 				return err
 			}
 			return nil
-		})
+		}, ensure.Options{FieldManager: mariadb.FieldManager})
 		if err != nil {
 			helper.GetLogger().Error(err, "CreateOrPatch failed", "pvc", pvc)
 			return ctrl.Result{}, err
@@ -373,14 +391,14 @@ func (r *GaleraBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	backupCronJob := &batchv1.CronJob{}
 	backupCronJob.ObjectMeta = preparedBackupCronJob.ObjectMeta
 
-	op, err = ensure.CreateOrPatch(ctx, helper.GetClient(), backupCronJob, func() error {
+	op, err = ensure.CreateOrApply(ctx, helper.GetClient(), backupCronJob, func() error {
 		backupCronJob.Spec = preparedBackupCronJob.Spec
 		err := controllerutil.SetControllerReference(helper.GetBeforeObject(), backupCronJob, helper.GetScheme())
 		if err != nil {
 			return err
 		}
 		return nil
-	})
+	}, ensure.Options{FieldManager: mariadb.FieldManager})
 	if err != nil {
 		helper.GetLogger().Error(err, "CreateOrPatch failed", "pod", backupCronJob.Name)
 		instance.Status.Conditions.MarkFalse(

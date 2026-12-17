@@ -777,14 +777,14 @@ func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	// the name of the resource must match the name of the app selector
 	pkghl := mariadb.HeadlessService(instance)
 	headless := &corev1.Service{ObjectMeta: pkghl.ObjectMeta}
-	op, err := ensure.CreateOrPatch(ctx, r.Client, headless, func() error {
+	op, err := ensure.CreateOrApply(ctx, r.Client, headless, func() error {
 		headless.Spec = pkghl.Spec
 		err := controllerutil.SetControllerReference(instance, headless, r.Client.Scheme())
 		if err != nil {
 			return err
 		}
 		return nil
-	})
+	}, ensure.Options{FieldManager: mariadb.FieldManager})
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -794,7 +794,7 @@ func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 
 	pkgsvc := mariadb.Service(instance)
 	service := &corev1.Service{ObjectMeta: pkgsvc.ObjectMeta}
-	op, err = ensure.CreateOrPatch(ctx, r.Client, service, func() error {
+	op, err = ensure.CreateOrApply(ctx, r.Client, service, func() error {
 		// Add finalizer to the svc to prevent deletion. If the svc gets deleted
 		// and re-created it will receive a new ClusterIP and connection from
 		// service get stuck.
@@ -802,20 +802,28 @@ func (r *GaleraReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 
 		// NOTE(dciabrin) We deploy Galera as an A/P service (i.e. no multi-master writes)
 		// by setting labels in the service's label selectors.
-		// This label is dynamically set based on the status of the Galera cluster,
-		// so in this CreateOrPatch block we must reuse whatever is present in
-		// the existing service CR in case we're patching it.
-		activePod, present := service.Spec.Selector[mariadb.ActivePodSelectorKey]
-		service.Spec = pkgsvc.Spec
-		if present {
-			service.Spec.Selector[mariadb.ActivePodSelectorKey] = activePod
+		// This label is dynamically set based on the status of the Galera
+		// cluster, by a script running in the galera containers. With
+		// Server-Side Apply we must send the live value (or the default
+		// when the field is not set yet): sending the desired default
+		// would revert the script's change on every reconcile, while
+		// omitting the key entirely would prune it.
+		activePod := instance.GetName() + "-galera-0"
+		existing := &corev1.Service{}
+		if err := r.Client.Get(ctx, types.NamespacedName{Name: service.Name, Namespace: service.Namespace}, existing); err == nil {
+			if v, present := existing.Spec.Selector[mariadb.ActivePodSelectorKey]; present {
+				activePod = v
+			}
 		}
+		service.Spec = pkgsvc.Spec
+		service.Spec.Selector[mariadb.ActivePodSelectorKey] = activePod
+
 		err := controllerutil.SetControllerReference(instance, service, r.Client.Scheme())
 		if err != nil {
 			return err
 		}
 		return nil
-	})
+	}, ensure.Options{FieldManager: mariadb.FieldManager})
 	if err != nil {
 		return ctrl.Result{}, err
 	}
